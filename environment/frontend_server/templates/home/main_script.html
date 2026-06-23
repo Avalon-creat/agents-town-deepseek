@@ -1,0 +1,845 @@
+{% load staticfiles %}
+
+<div id="step" style="display:none">{{step}}</div>
+<div id="sim_code" style="display:none">{{sim_code}}</div>
+<div id="persona_name_list" style="display:none">{{persona_name_str}}</div>
+<div id="persona_init_pos" style="display:none">
+	{% for i in persona_init_pos %}
+		<span>{{i.0}},{{i.1}},{{i.2}}</span>
+	{% endfor %}
+</div>
+
+<script type="text/javascript">
+	/*
+	  Main resources: 
+	  https://www.youtube.com/watch?v=cKIG1lKwLeo&t=401s&ab_channel=HongLy
+	  For the ground zero code, see the exported files from here: 
+	  https://codepen.io/mikewesthad/pen/BVeoYP?editors=1111 
+
+	  Also worth taking a look: 
+	  https://www.youtube.com/watch?v=fdXcD9X4NrQ&ab_channel=MorganPage
+	  and 
+	  https://www.youtube.com/watch?v=MR2CvWxOEsw&ab_channel=MattWilber
+	 */
+
+
+	// ###########################################################################
+	// PREAMBLE
+	// ###########################################################################
+
+	// <step> -- one full loop around all three phases determined by <phase> is 
+	// a step. We use this to link the steps in the backend. 
+	let step = parseInt(document.getElementById('step').innerHTML);
+	let sim_code = document.getElementById('sim_code').innerHTML;
+	// let persona_names = document.getElementById('persona_name_list').innerHTML.split(",");
+
+	let spans = document.getElementById('persona_init_pos').getElementsByTagName('span');
+	let persona_names = {};
+	for(var i = 0, l = spans.length; i < l; i++){
+		let x = spans[i].innerText.split(",");
+		persona_names[x[0]] = [parseInt(x[1]), parseInt(x[2])]
+	}
+
+
+	// Phaser 3.0 global settings. 
+	// Configuration meant to be passed to the main Phaser game instance. 
+	const config = {
+	  type: Phaser.AUTO,
+	  width: 1500,
+	  height: 800,
+	  parent: "game-container",
+	  pixelArt: true,
+	  physics: {
+	    default: "arcade",
+	    arcade: {
+	      gravity: { y: 0 } } },
+	  scene: {
+	    preload: preload,
+	    create: create,
+	    update: update } };
+
+	// const config = {
+	//   type: Phaser.AUTO,
+	//   width: 4480,
+	//   height: 3200,
+	//   parent: "game-container",
+	//   pixelArt: true,
+	//   physics: {
+	//     default: "arcade",
+	//     arcade: {
+	//       gravity: { y: 0 } } },
+	//   scene: {
+	//     preload: preload,
+	//     create: create,
+	//     update: update },
+	//   scale: {zoom: 0.5} };
+
+	// Creating the game instance and setting up the main Phaser variables that  
+	// will be used in it. 
+	const game = new Phaser.Game(config);
+	let cursors;
+	let player;
+	let showDebug = false;
+
+	// Persona related variables. This should have the name of the persona as its 
+	// keys, and the instances of the Persona class as the values.
+	var spawn_tile_loc = {};
+	// for (var i = 0; i < persona_names.length; i++) { 
+	// 	spawn_tile_loc[persona_names[i]] = [0, 0]
+	// }
+
+	for (var key in persona_names){
+		spawn_tile_loc[key] = persona_names[key] ;
+	}
+	console.log(spawn_tile_loc);
+
+	var personas = {};
+	var pronunciatios = {};
+	let anims_direction;
+	let pre_anims_direction;
+	let pre_anims_direction_dict = {};
+
+	let curr_maze = "the_ville";
+
+	// <tile_width> is the width of one individual tile (tiles are square)
+	let tile_width = 32;
+	// Important: tile_width % movement_speed has to be 0. 
+	// <movement_speed> determines how fast we move at each upate cylce. 
+	let movement_speed = 32; 
+
+	// <timer_max> determines how frequently our update function will query the 
+	// frontend server. If it's higher, we wait longer cycles. 
+	let timer_max = 0;
+	let timer = timer_max;
+
+	// <phase> -- there are three phases: "process," "update," and "execute."
+	let phase = "update"; // or "update" or "execute"
+
+	// Variables for storing movements that are sent from the backend server.
+	let execute_movement;
+	let execute_count_max = tile_width/movement_speed;
+	let execute_count = execute_count_max;
+	let movement_target = {};
+	
+
+	// ###########################################################################
+	// ENGINE
+	// ###########################################################################
+
+	// Joon: Phaser 3.0 is oriented around "scenes" -- recall how Pokemon plays: 
+	//       there is the outdoor space, and then there is the indoor space; when
+	//       you go inside, you transition to a new "scene" and the outdoor space
+	//       basically disappears. 
+	//       A scene in Phaser has four key methods that are called at different
+	//       stages of rendering for different purposes. They are: 
+	//       init() -> preload() -> create() -> update()
+	//         init() is called only once at the very beginning. This is the 
+	//           initialization function in case that is needed. 
+	//         preload() is called once and preloads any of the assets
+	//         create() is also called once after preloading... creates sprites 
+	//           and actually displays stuff
+	//         update() is called on each frame during the game play 
+
+	function preload() {  
+	  // Loading the necessary images (e.g., the background image, character 
+	  // sprites). 
+
+	  // Joon: for load.image, the first parameter is simply the key value that
+	  //       you are passing in. The second parameter should be pointed to the
+	  //       png file that contains the tileset. 
+	  //       Also IMPORTANT: when you create a tileset in Tiled, always be  
+	  //       sure to check the "embedded" option. 
+	  this.load.image("blocks_1", "{% static 'assets/the_ville/visuals/map_assets/blocks/blocks_1.png' %}");
+	  this.load.image("walls", "{% static 'assets/the_ville/visuals/map_assets/v1/Room_Builder_32x32.png' %}");
+	  this.load.image("interiors_pt1", "{% static 'assets/the_ville/visuals/map_assets/v1/interiors_pt1.png' %}");
+	  this.load.image("interiors_pt2", "{% static 'assets/the_ville/visuals/map_assets/v1/interiors_pt2.png' %}");
+	  this.load.image("interiors_pt3", "{% static 'assets/the_ville/visuals/map_assets/v1/interiors_pt3.png' %}");
+	  this.load.image("interiors_pt4", "{% static 'assets/the_ville/visuals/map_assets/v1/interiors_pt4.png' %}");
+	  this.load.image("interiors_pt5", "{% static 'assets/the_ville/visuals/map_assets/v1/interiors_pt5.png' %}");
+	  this.load.image("CuteRPG_Field_B", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Field_B.png' %}");
+	  this.load.image("CuteRPG_Field_C", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Field_C.png' %}");
+	  this.load.image("CuteRPG_Harbor_C", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Harbor_C.png' %}");
+	  this.load.image("CuteRPG_Village_B", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Village_B.png' %}");
+	  this.load.image("CuteRPG_Forest_B", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Forest_B.png' %}");
+	  this.load.image("CuteRPG_Desert_C", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Desert_C.png' %}");
+	  this.load.image("CuteRPG_Mountains_B", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Mountains_B.png' %}");
+	  this.load.image("CuteRPG_Desert_B", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Desert_B.png' %}");
+	  this.load.image("CuteRPG_Forest_C", "{% static 'assets/the_ville/visuals/map_assets/cute_rpg_word_VXAce/tilesets/CuteRPG_Forest_C.png' %}");
+
+	  // Joon: This is the export json file you get from Tiled. 
+	  this.load.tilemapTiledJSON("map", "{% static 'assets/the_ville/visuals/the_ville_jan7.json' %}");
+
+	  // An atlas is a way to pack multiple images together into one texture. I'm 
+  // using it to load all the player animations (walking left, walking right, 
+  // etc.) in one image. For more info see:
+  // https://labs.phaser.io/view.html?src=src/animation/texture%20atlas%20animation.js
+  // If you don't use an atlas, you can do the same thing with a spritesheet, 
+  // see: https://labs.phaser.io/view.html?src=src/animation/single%20sprite%20sheet.js
+  this.load.atlas("atlas", 
+                  "{% static 'assets/characters/atlas.png' %}", 
+                  "{% static 'assets/characters/atlas.json' %}");
+	}
+
+	function create() {  
+	  const map = this.make.tilemap({ key: "map" });
+	  // Joon: Logging map is really helpful for debugging here: 
+	  //       console.log(map);
+
+	  // The first parameter is the name you gave to the tileset in Tiled and then
+	  // the key of the tileset image in Phaser's cache (i.e. the name you used in
+	  // preload)
+	  // Joon: for the first parameter here, really take a look at the 
+	  //       console.log(map) output. You need to make sure that the name 
+	  //       matches.
+	  const collisions = map.addTilesetImage("blocks", "blocks_1");
+	  const walls = map.addTilesetImage("Room_Builder_32x32", "walls");
+	  const interiors_pt1 = map.addTilesetImage("interiors_pt1", "interiors_pt1");
+	  const interiors_pt2 = map.addTilesetImage("interiors_pt2", "interiors_pt2");
+	  const interiors_pt3 = map.addTilesetImage("interiors_pt3", "interiors_pt3");
+	  const interiors_pt4 = map.addTilesetImage("interiors_pt4", "interiors_pt4");
+	  const interiors_pt5 = map.addTilesetImage("interiors_pt5", "interiors_pt5");
+	  const CuteRPG_Field_B = map.addTilesetImage("CuteRPG_Field_B", "CuteRPG_Field_B");
+	  const CuteRPG_Field_C = map.addTilesetImage("CuteRPG_Field_C", "CuteRPG_Field_C");
+	  const CuteRPG_Harbor_C = map.addTilesetImage("CuteRPG_Harbor_C", "CuteRPG_Harbor_C");
+	  const CuteRPG_Village_B = map.addTilesetImage("CuteRPG_Village_B", "CuteRPG_Village_B");
+	  const CuteRPG_Forest_B = map.addTilesetImage("CuteRPG_Forest_B", "CuteRPG_Forest_B");
+	  const CuteRPG_Desert_C = map.addTilesetImage("CuteRPG_Desert_C", "CuteRPG_Desert_C");
+	  const CuteRPG_Mountains_B = map.addTilesetImage("CuteRPG_Mountains_B", "CuteRPG_Mountains_B");
+	  const CuteRPG_Desert_B = map.addTilesetImage("CuteRPG_Desert_B", "CuteRPG_Desert_B");
+	  const CuteRPG_Forest_C = map.addTilesetImage("CuteRPG_Forest_C", "CuteRPG_Forest_C");
+
+	  // The first parameter is the layer name (or index) taken from Tiled, the 
+	  // second parameter is the tileset you set above, and the final two 
+	  // parameters are the x, y coordinate. 
+	  // Joon: The "layer name" that comes as the first parameter value  
+	  //       literally is taken from our Tiled layer name. So to find out what
+	  //       they are; you actually need to open up tiled and see how you 
+	  //       named things there. 
+	  let tileset_group_1 = [CuteRPG_Field_B, CuteRPG_Field_C, CuteRPG_Harbor_C, CuteRPG_Village_B, 
+	  											 CuteRPG_Forest_B, CuteRPG_Desert_C, CuteRPG_Mountains_B, CuteRPG_Desert_B, CuteRPG_Forest_C,
+	  											 interiors_pt1, interiors_pt2, interiors_pt3, interiors_pt4, interiors_pt5, walls];
+	  const bottomGroundLayer = map.createLayer("Bottom Ground", tileset_group_1, 0, 0);
+	  const exteriorGroundLayer = map.createLayer("Exterior Ground", tileset_group_1, 0, 0);
+	  const exteriorDecorationL1Layer = map.createLayer("Exterior Decoration L1", tileset_group_1, 0, 0);
+	  const exteriorDecorationL2Layer = map.createLayer("Exterior Decoration L2", tileset_group_1, 0, 0);
+	  const interiorGroundLayer = map.createLayer("Interior Ground", tileset_group_1, 0, 0);
+	  const wallLayer = map.createLayer("Wall", [CuteRPG_Field_C, walls], 0, 0);
+	  const interiorFurnitureL1Layer = map.createLayer("Interior Furniture L1", tileset_group_1, 0, 0);
+	  const interiorFurnitureL2Layer = map.createLayer("Interior Furniture L2 ", tileset_group_1, 0, 0);
+	  const foregroundL1Layer = map.createLayer("Foreground L1", tileset_group_1, 0, 0);
+	  const foregroundL2Layer = map.createLayer("Foreground L2", tileset_group_1, 0, 0);
+	  foregroundL1Layer.setDepth(2);
+	  foregroundL2Layer.setDepth(2);
+
+	  const collisionsLayer = map.createLayer("Collisions", collisions, 0, 0);
+	  // const groundLayer = map.createLayer("Ground", walls, 0, 0);
+	  // const indoorGroundLayer = map.createLayer("Indoor Ground", walls, 0, 0);
+	  // const wallsLayer = map.createLayer("Walls", walls, 0, 0);
+	  // const interiorsLayer = map.createLayer("Furnitures", interiors, 0, 0);
+	  // const builtInLayer = map.createLayer("Built-ins", interiors, 0, 0);
+	  // const appliancesLayer = map.createLayer("Appliances", interiors, 0, 0);
+	  // const foregroundLayer = map.createLayer("Foreground", interiors, 0, 0);
+
+	  // Joon : This is where you want to create a custom field for the tileset
+	  //        in Tiled. Take a look at this guy's tutorial: 
+	  //        https://www.youtube.com/watch?v=MR2CvWxOEsw&ab_channel=MattWilber
+	  collisionsLayer.setCollisionByProperty({ collide: true });
+	  // By default, everything gets depth sorted on the screen in the order we 
+	  // created things. Here, we want the "Above Player" layer to sit on top of 
+	  // the player, so we explicitly give it a depth. Higher depths will sit on 
+	  // top of lower depth objects.
+	  // Collisions layer should get a negative depth since we do not want to see
+	  // it. 
+	  collisionsLayer.setDepth(-1);
+	  // foregroundL1Layer.setDepth(2);
+	  // foregroundL1Layer.setDepth(2);
+
+	  // *** SET UP CAMERA *** 
+	  // "player" is to be set as the center of mass for our "camera." We 
+	  // basically create a game character sprite as we would for our personas 
+	  // but we move it to depth -1 and let it pass through the collision map;  
+	  // that is, do not have the following line: 
+	  // this.physics.add.collider(player, collisionsLayer);
+	  // OLD NOTE: Create a sprite with physics enabled via the physics system. 
+	  // The image  used for the sprite has a bit of whitespace, so I'm using 
+	  // setSize & setOffset to control the size of the player's body.
+	  player = this.physics.add.
+                sprite(800, 288, "atlas", "down").
+                setSize(30, 40).
+                setOffset(0, 0);
+	  player.setDepth(-1);
+	  // Setting up the camera. 
+	  const camera = this.cameras.main;
+	  camera.startFollow(player);
+	  camera.setBounds(0, 0, map.widthInPixels, map.heightInPixels);
+	  cursors = this.input.keyboard.createCursorKeys();
+
+	  // *** SET UP PERSONAS *** 
+	  // We start by creating the game sprite objects. 
+	  for (let i=0; i<Object.keys(spawn_tile_loc).length; i++) { 
+	    let persona_name = Object.keys(spawn_tile_loc)[i];
+	    let start_pos = [spawn_tile_loc[persona_name][0] * tile_width + tile_width / 2, 
+	                     spawn_tile_loc[persona_name][1] * tile_width + tile_width];
+	    let new_sprite = this.physics.add
+                         .sprite(start_pos[0], start_pos[1], "atlas", "down")
+                         .setSize(30, 40)
+                         .setOffset(0, 32); // DEBUG 1 --- I added 32 offset on Dec 29. 
+	    // Here, we are creating the persona and its pronunciatio sprites.
+	    personas[persona_name] = new_sprite;
+	    pronunciatios[persona_name] = this.add.text(
+	                                   new_sprite.body.x - 6, 
+	                                   new_sprite.body.y - 42 - 32, // DEBUG 1 --- I added 32 offset on Dec 29. 
+	                                   "🦁", {
+	                                   font: "28px monospace", 
+	                                   fill: "#000000", 
+	                                   padding: { x: 8, y: 8}, 
+	                                   backgroundColor: "#ffffff",
+	                                   border:"solid",
+	                                   borderRadius:"10px"}).setDepth(3);
+	  }
+
+	  // Create the player's walking animations from the texture atlas. These are
+  // stored in the global animation manager so any sprite can access them.
+  const anims = this.anims;
+  anims.create({
+    key: "misa-left-walk",
+    frames: anims.generateFrameNames("atlas", { prefix: "left-walk.", start: 0, end: 3, zeroPad: 3 }),
+    frameRate: 4,
+    repeat: -1 });
+
+  anims.create({
+    key: "misa-right-walk",
+    frames: anims.generateFrameNames("atlas", { prefix: "right-walk.", start: 0, end: 3, zeroPad: 3 }),
+    frameRate: 4,
+    repeat: -1 });
+
+  anims.create({
+    key: "misa-front-walk",
+    frames: anims.generateFrameNames("atlas", { prefix: "down-walk.", start: 0, end: 3, zeroPad: 3 }),
+    frameRate: 4,
+    repeat: -1 });
+
+  anims.create({
+    key: "misa-back-walk",
+    frames: anims.generateFrameNames("atlas", { prefix: "up-walk.", start: 0, end: 3, zeroPad: 3 }),
+    frameRate: 4,
+    repeat: -1 });
+	}
+
+
+	function update(time, delta) {
+		// *** SETUP PLAY AND PAUSE BUTTON *** 
+		let play_context = this;
+		function game_resume() {  
+			play_context.scene.resume();
+		}  
+		play_button.onclick = function(){
+			game_resume();
+		};
+		function game_pause() {  
+			play_context.scene.pause();
+		}  
+		pause_button.onclick = function(){
+			game_pause();
+		};
+
+	  // *** MOVE CAMERA *** 
+	  // This is where we finish up the camera setting we started in the create() 
+	  // function. We set the movement speed of the camera and wire up the keys to
+	  // map to the actual movement.
+	  const camera_speed = 400;
+	  // Stop any previous movement from the last frame
+	  player.body.setVelocity(0);
+	  if (cursors.left.isDown) {
+	    player.body.setVelocityX(-camera_speed);
+	  } 
+	  if (cursors.right.isDown) {
+	    player.body.setVelocityX(camera_speed);
+	  } 
+	  if (cursors.up.isDown) {
+	    player.body.setVelocityY(-camera_speed);
+	  } 
+	  if (cursors.down.isDown) {
+	    player.body.setVelocityY(camera_speed);
+	  }
+
+	  // console.log("phase: " + phase + ", step: " + step);
+	  // *** MOVE PERSONAS ***
+	  // Moving personas take place in three distinct phases: "process," "update,"
+	  // and "execute." These phases are determined by the value of <phase>. 
+	  // Only one of the three phases is incurred in each update cycle. 
+	  // console.log("phase: " + phase + ", step: " + step);
+	  if (phase == "process") {
+	    // "process" takes all current locations of the personas and send them to
+	    // the frontend server in a json form. Here, we first create the json 
+	    // file that records all persona locations: 
+	    let data = {"step": step, 
+	    						"sim_code": sim_code,
+	                "environment": {}}
+	    for (let i=0; i<Object.keys(personas).length; i++) {
+	      let persona_name = Object.keys(personas)[i];
+	      data["environment"][persona_name] = {"maze": curr_maze,
+	                                           "x": Math.ceil((personas[persona_name].body.position.x) / tile_width),
+	                                           "y": Math.ceil((personas[persona_name].body.position.y) / tile_width)}
+	    }
+	    var json = JSON.stringify(data);
+	    // We then send this to the frontend server: 
+	    var retrieve_xobj = new XMLHttpRequest();
+	    retrieve_xobj.overrideMimeType("application/json");
+	    retrieve_xobj.open('POST', "{% url 'process_environment' %}", true);
+	    retrieve_xobj.addEventListener("load", function() {
+	    });
+	    retrieve_xobj.send(json);   
+	    // Finally, we update the phase variable to start the "udpate" process. 
+	    // Now that we sent all persona locations to the backend server, we need
+	    // to wait until the backend determines what the personas will do next. 
+	    phase = "update";
+	  } 
+
+	  else if (phase == "update") { 
+	    // Update is where we * wait * for the backend server to finish 
+	    // computing about what the personas will do next given their current 
+	    // situation. 
+	    // We do this by continuously asking the backend server if it is ready. 
+	    // The backend server is ready when it returns a json that has a key-val
+	    // pair with "<move>": true.
+	    // Note that we do not want to overburden the backend too much by 
+	    // over-querying; so, we have a timer set so we only query it once every
+	    // timer_max cycles. 
+	    if (timer <= 0) {
+	      var update_xobj = new XMLHttpRequest();
+	      update_xobj.overrideMimeType("application/json");
+	      update_xobj.open('POST', "{% url 'update_environment' %}", true);
+	      update_xobj.addEventListener("load", function() {
+	        if (this.readyState === 4) {
+	          if (update_xobj.status === 200) {
+	            if (JSON.parse(update_xobj.responseText)["<step>"] == step) {
+	              execute_movement = JSON.parse(update_xobj.responseText)
+	              phase = "execute";
+	            }
+	            timer = timer_max;
+	          }
+	        }
+	      });
+	      update_xobj.send(JSON.stringify({"step": step, "sim_code": sim_code }));   
+	    }
+	    timer = timer - 1; 
+	  } 
+
+	  else { 
+	    // This is where we actually move the personas in the visual world. Each
+	    // backend computation in execute_movement moves each persona by one tile
+	    // (or some personas might not move if they choose not to). 
+	    // The execute_count_max is computed by tile_width/movement_speed, which
+	    // defines a one step sequence in this world. 
+	    document.getElementById("game-time-content").innerHTML = execute_movement["meta"]["curr_time"];
+	    for (let i=0; i<Object.keys(personas).length; i++) {
+	      let curr_persona_name = Object.keys(personas)[i];
+	      let curr_persona = personas[curr_persona_name];
+	      let curr_pronunciatio = pronunciatios[Object.keys(personas)[i]];
+
+	      if (execute_count == execute_count_max) { 
+	        let curr_x = execute_movement["persona"][curr_persona_name]["movement"][0];
+	        let curr_y = execute_movement["persona"][curr_persona_name]["movement"][1];
+	        movement_target[curr_persona_name] = [curr_x * tile_width, 
+	                                              curr_y * tile_width]; 
+	        let pronunciatio_content = execute_movement["persona"][curr_persona_name]["pronunciatio"];
+	        // This is what gives the pronunciatio balloon the name initials. We 
+	        // use regex to extract the initials of the personas. 
+	        // E.g., "Dolores Murphy" -> "DM"
+	        let rgx = new RegExp(/(\p{L}{1})\p{L}+/, 'gu');
+	        let initials = [...curr_persona_name.matchAll(rgx)] || [];
+	        initials = (
+	          (initials.shift()?.[1] || '') + (initials.pop()?.[1] || '')
+	        ).toUpperCase();
+	        pronunciatios[curr_persona_name].setText(initials + ": " + pronunciatio_content);
+	      }
+
+	      console.log(curr_persona_name);
+	      if (execute_count > 0) {
+	        if (curr_persona.body.x < movement_target[curr_persona_name][0]) {
+	          curr_persona.body.x += movement_speed; 
+	          anims_direction = "r";
+	          pre_anims_direction = "r"
+	          pre_anims_direction_dict[curr_persona_name] = "r"
+	        } else if (curr_persona.body.x > movement_target[curr_persona_name][0]) {
+	          curr_persona.body.x -= movement_speed; 
+	          anims_direction = "l";
+	          pre_anims_direction = "l"
+	          pre_anims_direction_dict[curr_persona_name] = "l"
+	        } else if (curr_persona.body.y < movement_target[curr_persona_name][1]) {
+	          curr_persona.body.y += movement_speed;
+	          anims_direction = "d";
+	          pre_anims_direction = "d"
+	          pre_anims_direction_dict[curr_persona_name] = "d"
+	        } else if (curr_persona.body.y > movement_target[curr_persona_name][1]) {
+	          curr_persona.body.y -= movement_speed;
+	          anims_direction = "u";
+	          pre_anims_direction = "u"
+	          pre_anims_direction_dict[curr_persona_name] = "u"
+	        } else {
+	        	anims_direction = "";
+	        }
+
+	        curr_pronunciatio.x = curr_persona.body.x - 6; 
+          curr_pronunciatio.y = curr_persona.body.y - 42 - 32; // DEBUG 1 --- I added 32 offset on Dec 29. 
+
+          if (anims_direction == "l") {
+			      curr_persona.anims.play("misa-left-walk", true);
+			    } else if (anims_direction == "r") {
+			      curr_persona.anims.play("misa-right-walk", true);
+			    } else if (anims_direction == "u") {
+			      curr_persona.anims.play("misa-back-walk", true);
+			    } else if (anims_direction == "d") {
+			      curr_persona.anims.play("misa-front-walk", true);
+			    } else {
+			      curr_persona.anims.stop();
+
+			      // If we were moving, pick an idle frame to use
+              if (pre_anims_direction_dict[curr_persona_name] == "l") curr_persona.setTexture("atlas", "left");else
+              if (pre_anims_direction_dict[curr_persona_name] == "r") curr_persona.setTexture("atlas", "right");else
+              if (pre_anims_direction_dict[curr_persona_name] == "u") curr_persona.setTexture("atlas", "up");else
+              if (pre_anims_direction_dict[curr_persona_name] == "d") curr_persona.setTexture("atlas", "down");
+			    };
+
+	      } 
+	      else {
+	        // Once we are done moving the personas, we move on to the "process"
+	        // stage where we will send the current locations of all personas at the
+	        // end of the movemments to the frontend server, and then the backend.
+	        for (let i=0; i<Object.keys(personas).length; i++) {
+	          let curr_persona_name = Object.keys(personas)[i]
+	          let curr_persona = personas[curr_persona_name];
+	          curr_persona.body.x = movement_target[curr_persona_name][0];
+	          curr_persona.body.y = movement_target[curr_persona_name][1];
+	        }
+	        phase = "process";
+	        execute_count = execute_count_max + 1;
+	        step = step + 1;
+	      }
+	    }
+
+	    // Filling in the action description. 
+	    if (execute_count == execute_count_max) { 
+	      for (let i=0; i<Object.keys(personas).length; i++) {
+	      	let action_description = ""
+	        let curr_persona_name = Object.keys(personas)[i];
+	        let curr_persona_name_os = curr_persona_name.replace(/ /g,"_");
+	        let description_content = execute_movement["persona"][curr_persona_name]["description"];
+	        let chat_content = ""
+
+	        if (execute_movement["persona"][curr_persona_name]["chat"] != null ){
+		        for (let j=0; j<execute_movement["persona"][curr_persona_name]["chat"].length; j++) { 
+		        	chat_content += execute_movement["persona"][curr_persona_name]["chat"][j][0] + ": " + execute_movement["persona"][curr_persona_name]["chat"][j][1] + "<br>"
+		        }
+		      } else {
+		      	chat_content = "<em>None at the moment</em>"
+		      }
+	        // action_description += description_content + "<br>";
+
+	        document.getElementById("current_action__"+curr_persona_name_os).innerHTML = description_content.split("@")[0];
+	        document.getElementById("target_address__"+curr_persona_name_os).innerHTML = description_content.split("@")[1];
+	        document.getElementById("chat__"+curr_persona_name_os).innerHTML = chat_content;
+	      }
+	      
+	    }
+
+	    execute_count = execute_count - 1;
+	  }
+	}
+
+	// Control button binders
+var play_button=document.getElementById("play_button");
+var pause_button=document.getElementById("pause_button");
+</script>
+
+
+<!-- 玩家交互JavaScript -->
+<script type="text/javascript">
+// 聊天状态
+var chatState = {
+  active: false,
+  personaName: "",
+  playerName: "旅行者",
+  chatHistory: []
+};
+
+// API URL
+var chatApiBase = "{% url 'chat_list_npcs' %}".replace("/npcs/", "");
+
+// ==================== 聊天功能 ====================
+
+function startChat() {
+  var npcSelect = document.getElementById("npc-select");
+  var personaName = npcSelect.value;
+  var playerName = document.getElementById("player-name-input").value.trim() || "旅行者";
+
+  if (!personaName) {
+    alert("请先选择一个NPC");
+    return;
+  }
+
+  chatState.playerName = playerName;
+  chatState.personaName = personaName;
+  chatState.chatHistory = [];
+  chatState.active = true;
+
+  // 清空聊天窗口
+  document.getElementById("chat-messages").innerHTML = "";
+  document.getElementById("chat-memory-hint").style.display = "none";
+
+  // 发起开始对话请求
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/start/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        // 显示NPC信息
+        document.getElementById("chat-npc-name").textContent = resp.npc.name;
+        document.getElementById("chat-npc-status").textContent = resp.npc.current_action;
+
+        // 显示记忆提示
+        if (resp.npc.memory_hints && resp.npc.memory_hints.length > 0) {
+          var hintDiv = document.getElementById("chat-memory-hint");
+          hintDiv.innerHTML = "<strong>" + resp.npc.name + "想起了关于" + chatState.playerName + "的事:</strong><br>" +
+            resp.npc.memory_hints.map(function(h) { return "- " + h; }).join("<br>");
+          hintDiv.style.display = "block";
+        } else {
+          var hintDiv = document.getElementById("chat-memory-hint");
+          hintDiv.innerHTML = "<em>" + resp.npc.name + "还不认识" + chatState.playerName + "</em>";
+          hintDiv.style.display = "block";
+        }
+
+        // 显示聊天面板
+        document.getElementById("chat-panel").style.display = "block";
+
+        // 添加系统消息
+        appendSystemMessage("你开始与 " + resp.npc.name + " 对话");
+        if (resp.npc.knows_player) {
+          appendSystemMessage(resp.npc.name + " 似乎认识你...");
+        }
+
+        // 聚焦输入框
+        document.getElementById("chat-input").focus();
+      } else {
+        var resp = JSON.parse(xhr.responseText);
+        alert("启动对话失败: " + (resp.error || "未知错误"));
+        chatState.active = false;
+      }
+    }
+  };
+  xhr.send(JSON.stringify({
+    persona_name: personaName,
+    player_name: playerName
+  }));
+}
+
+function sendMessage() {
+  if (!chatState.active) return;
+
+  var input = document.getElementById("chat-input");
+  var message = input.value.trim();
+  if (!message) return;
+
+  input.value = "";
+  input.disabled = true;
+  document.getElementById("btn-send-message").disabled = true;
+
+  // 显示玩家消息
+  appendMessage(chatState.playerName, message, "player");
+
+  // 显示等待提示
+  var waitId = appendSystemMessage(chatState.personaName + " 正在思考...");
+
+  // 发送消息
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/message/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      // 移除等待提示
+      var waitEl = document.getElementById(waitId);
+      if (waitEl) waitEl.remove();
+
+      input.disabled = false;
+      document.getElementById("btn-send-message").disabled = false;
+
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        chatState.chatHistory = resp.chat_history;
+
+        // 显示NPC回复
+        appendMessage(chatState.personaName, resp.npc_response, "npc");
+
+        // 如果NPC结束对话
+        if (resp.conversation_ended) {
+          appendSystemMessage(chatState.personaName + " 结束了对话");
+          endChat();
+        } else {
+          input.focus();
+        }
+      } else {
+        var resp = JSON.parse(xhr.responseText);
+        appendSystemMessage("发送失败: " + (resp.error || "未知错误"));
+        input.focus();
+      }
+    }
+  };
+  xhr.send(JSON.stringify({
+    persona_name: chatState.personaName,
+    player_name: chatState.playerName,
+    message: message,
+    chat_history: chatState.chatHistory
+  }));
+}
+
+function endChat() {
+  if (!chatState.active) return;
+
+  // 发送结束对话请求（保存记忆）
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/end/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        appendSystemMessage(resp.message || "对话已结束，记忆已保存");
+      }
+    }
+  };
+  xhr.send(JSON.stringify({
+    persona_name: chatState.personaName,
+    player_name: chatState.playerName,
+    chat_history: chatState.chatHistory
+  }));
+
+  chatState.active = false;
+  chatState.chatHistory = [];
+
+  // 延迟隐藏聊天面板
+  setTimeout(function() {
+    document.getElementById("chat-panel").style.display = "none";
+  }, 2000);
+}
+
+// ==================== 记忆管理 ====================
+
+function savePlayerMemory() {
+  var playerName = document.getElementById("player-name-input").value.trim() || "旅行者";
+  var statusEl = document.getElementById("memory-status");
+  statusEl.innerHTML = "<em>正在保存记忆...</em>";
+
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/memory/save/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        statusEl.innerHTML = "<span style='color:green'>记忆已保存! 导出 " + resp.exported_count + " 条</span>";
+      } else {
+        statusEl.innerHTML = "<span style='color:red'>保存失败</span>";
+      }
+    }
+  };
+  xhr.send(JSON.stringify({ player_name: playerName }));
+}
+
+function loadPlayerMemory() {
+  var playerName = document.getElementById("player-name-input").value.trim() || "旅行者";
+  var statusEl = document.getElementById("memory-status");
+  statusEl.innerHTML = "<em>正在加载记忆...</em>";
+
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/memory/load/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        statusEl.innerHTML = "<span style='color:green'>记忆已加载! 导入 " + resp.imported_count + " 条</span>";
+      } else {
+        statusEl.innerHTML = "<span style='color:red'>加载失败</span>";
+      }
+    }
+  };
+  xhr.send(JSON.stringify({ player_name: playerName }));
+}
+
+function compressPlayerMemory() {
+  var playerName = document.getElementById("player-name-input").value.trim() || "旅行者";
+  var statusEl = document.getElementById("memory-status");
+  statusEl.innerHTML = "<em>正在压缩记忆...</em>";
+
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", chatApiBase + "/memory/compress/", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var resp = JSON.parse(xhr.responseText);
+        statusEl.innerHTML = "<span style='color:green'>记忆已压缩! 压缩 " + resp.compressed_count + " 条</span>";
+      } else {
+        statusEl.innerHTML = "<span style='color:red'>压缩失败</span>";
+      }
+    }
+  };
+  xhr.send(JSON.stringify({ player_name: playerName }));
+}
+
+// ==================== UI辅助函数 ====================
+
+function appendMessage(sender, text, type) {
+  var container = document.getElementById("chat-messages");
+  var msgDiv = document.createElement("div");
+  msgDiv.style.cssText = "margin-bottom:0.8em; display:flex; " +
+    (type === "player" ? "justify-content:flex-end" : "justify-content:flex-start");
+
+  var bubble = document.createElement("div");
+  bubble.style.cssText = "max-width:70%; padding:0.6em 1em; border-radius:10px; font-size:1em; line-height:1.4; word-wrap:break-word; " +
+    (type === "player"
+      ? "background-color:#337ab7; color:#fff; border-bottom-right-radius:2px"
+      : "background-color:#fff; color:#333; border:1px solid #ddd; border-bottom-left-radius:2px");
+
+  var senderSpan = document.createElement("div");
+  senderSpan.style.cssText = "font-size:0.8em; margin-bottom:0.2em; " +
+    (type === "player" ? "color:#b3d4fc" : "color:#999");
+  senderSpan.textContent = sender;
+
+  var textSpan = document.createElement("div");
+  textSpan.textContent = text;
+
+  bubble.appendChild(senderSpan);
+  bubble.appendChild(textSpan);
+  msgDiv.appendChild(bubble);
+  container.appendChild(msgDiv);
+
+  // 滚动到底部
+  container.scrollTop = container.scrollHeight;
+}
+
+function appendSystemMessage(text) {
+  var container = document.getElementById("chat-messages");
+  var msgDiv = document.createElement("div");
+  msgDiv.style.cssText = "text-align:center; margin:0.5em 0; font-size:0.85em; color:#999; font-style:italic";
+  msgDiv.textContent = text;
+
+  // 生成唯一ID用于后续删除
+  var id = "sys-msg-" + Date.now();
+  msgDiv.id = id;
+
+  container.appendChild(msgDiv);
+  container.scrollTop = container.scrollHeight;
+  return id;
+}
+</script>
+
+
+
+
+
+
+

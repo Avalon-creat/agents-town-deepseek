@@ -1,0 +1,39 @@
+player_chat_v1.txt
+
+变量:
+!<INPUT 0>! -- NPC身份描述(ISS)
+!<INPUT 1>! -- NPC名字
+!<INPUT 2>! -- NPC关于玩家的记忆
+!<INPUT 3>! -- 当前情境
+!<INPUT 4>! -- 当前位置
+!<INPUT 5>! -- 玩家名字
+!<INPUT 6>! -- 当前对话
+!<INPUT 7>! -- NPC名字
+!<INPUT 8>! -- 玩家的新消息
+!<INPUT 9>! -- NPC名字
+<commentblockmarker>###</commentblockmarker>
+任务的上下文:
+
+第一部分.
+!<INPUT 0>!
+
+这是在!<INPUT 1>!的头脑中关于玩家!<INPUT 5>!的记忆:
+!<INPUT 2>!
+
+第二部分.
+当前情境:
+!<INPUT 3>!
+
+当前位置: !<INPUT 4>!
+
+!<INPUT 1>!正在和玩家!<INPUT 5>!聊天。这是他们到目前为止的对话:
+!<INPUT 6>!
+
+---
+任务: 根据上述情况，所有对话均为中文，!<INPUT 7>!应该如何回应玩家的话:"!<INPUT 8>!"？!<INPUT 9>!是否想结束对话？
+
+输出格式: 输出为以下格式的json:
+{
+"!<INPUT 7>!": "<!<INPUT 7>!的发言>",
+"!<INPUT 9>!是否想结束对话?": "<json 布尔值>"
+}
